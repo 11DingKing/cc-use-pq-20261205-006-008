@@ -7,7 +7,7 @@ test('same sender and request may retry only the exact capsule, even after route
   const request = id();
   const signed = y.capsule({ request });
   const first = y.deposit(signed);
-  const duplicate = y.relay.deposit(y.fingerprint.sender, signed);
+  const duplicate = y.relay.deposit(y.peer('sender'), signed);
   assert.equal(duplicate.created, false);
   assert.deepEqual(duplicate.delivery, first);
   const changed = y.capsule({ request, bytes: Buffer.concat([OUTBOX, Buffer.of(1)]) });
@@ -19,14 +19,14 @@ test('same sender and request may retry only the exact capsule, even after route
   });
   assert.equal(rotated.revision, 2);
   assert.throws(() => y.deposit(y.capsule()), { code: 'route_changed' });
-  assert.equal(y.relay.deposit(y.fingerprint.sender, signed).delivery.status, 'superseded');
-  assert.throws(() => y.relay.claim(y.fingerprint.receiver, first.delivery, { claim: id() }),
+  assert.equal(y.relay.deposit(y.peer('sender'), signed).delivery.status, 'superseded');
+  assert.throws(() => y.relay.claim(y.peer('receiver'), first.delivery, { claim: id() }),
     { code: 'delivery_unavailable' });
   const second = y.deposit(y.capsule({ route: rotated }));
   assert.equal(second.revision, 2);
   await y.reopen();
-  assert.equal(y.relay.inspect(y.fingerprint.sender, second.delivery).status, 'available');
-  assert.equal(y.relay.inspect(y.fingerprint.receiver, first.delivery).status, 'superseded');
+  assert.equal(y.relay.inspect(y.peer('sender'), second.delivery).status, 'available');
+  assert.equal(y.relay.inspect(y.peer('receiver'), first.delivery).status, 'superseded');
   assert.equal(y.relay.admin.reconcile(first.delivery).consistent, true);
 });
 
@@ -43,8 +43,8 @@ test('enrolment does not silently change a certificate owner or restore revoked 
   }), { code: 'invalid_operator' });
   y.relay.admin.disable({ fingerprint: y.fingerprint.sender });
   assert.throws(() => y.relay.admin.enrol(same), { code: 'credential_conflict' });
-  assert.throws(() => y.relay.route(y.fingerprint.sender, ROUTE), { code: 'unknown_credential' });
-  assert.equal(y.relay.route(y.fingerprint.receiver, ROUTE).enabled, true);
+  assert.throws(() => y.relay.route(y.peer('sender'), ROUTE), { code: 'unknown_credential' });
+  assert.equal(y.relay.route(y.peer('receiver'), ROUTE).enabled, true);
   const history = y.relay.admin.history({ after: 0, limit: 20 });
   assert.equal(history.items.filter((item) => item.action === 'credential-enrolled').length, 2);
   assert.equal(history.items.filter((item) => item.action === 'credential-disabled').length, 1);
@@ -59,10 +59,12 @@ test('deposit verifies route purpose, recipient key, and lifetime before recordi
   assert.throws(() => y.deposit(put({ recipientKey: 'b'.repeat(64) })), { code: 'route_mismatch' });
   assert.throws(() => y.deposit(put({ expires: NOW })), { code: 'expiry_not_allowed' });
   assert.throws(() => y.deposit(put({ expires: NOW + 90_001 })), { code: 'expiry_not_allowed' });
-  assert.deepEqual(y.relay.mailbox(y.fingerprint.receiver, {
+  assert.deepEqual(y.relay.mailbox(y.peer('receiver'), {
     after: Number.MAX_SAFE_INTEGER, limit: 10,
   }).items, []);
-  assert.equal(y.relay.admin.history({ after: 0, limit: 20 }).items.length, 3);
+  assert.equal(y.relay.admin.history({ after: 0, limit: 20 }).items.length, 4);
+  assert.equal(y.relay.admin.history({ after: 0, limit: 20 })
+    .items.filter((item) => item.action === 'trust-registered').length, 1);
 });
 
 test('credential withdrawal makes a held client certificate ineligible without preventing another enrolled reader', async (t) => {
@@ -91,7 +93,7 @@ test('credential withdrawal makes a held client certificate ineligible without p
 
 test('expiry exactly at deadline blocks download and an expired claim cannot be reactivated', (t) => {
   const y = workbench(t);
-  const { receiver } = y.fingerprint;
+  const receiver = y.peer('receiver');
   const delivery = y.deposit(y.capsule({ expires: NOW + 50_000 }));
   const first = y.relay.claim(receiver, delivery.delivery, { claim: id() });
   y.moveTime(first.expiresAt - 1);
@@ -111,7 +113,8 @@ test('expiry exactly at deadline blocks download and an expired claim cannot be 
 
 test('withdrawal wins before a late receipt, with original authorized download retained as history', (t) => {
   const y = workbench(t);
-  const { receiver, sender } = y.fingerprint;
+  const receiver = y.peer('receiver');
+  const sender = y.peer('sender');
   const d = y.deposit(y.capsule());
   const lease = y.relay.claim(receiver, d.delivery, { claim: id() }).lease;
   y.relay.download(receiver, d.delivery, lease);
@@ -132,7 +135,8 @@ test('withdrawal wins before a late receipt, with original authorized download r
 
 test('a negative recipient report is terminal and revalidates the original digest', (t) => {
   const y = workbench(t);
-  const { receiver, sender } = y.fingerprint;
+  const receiver = y.peer('receiver');
+  const sender = y.peer('sender');
   const d = y.deposit(y.capsule());
   const lease = y.relay.claim(receiver, d.delivery, { claim: id() }).lease;
   y.relay.download(receiver, d.delivery, lease);
@@ -152,8 +156,8 @@ test('route backlog distinguishes authorised reads from active leases and revoke
   const first = y.deposit(y.capsule());
   y.moveTime(NOW + 1000);
   y.deposit(y.capsule());
-  const claimed = y.relay.claim(y.fingerprint.receiver, first.delivery, { claim: id() });
-  y.relay.download(y.fingerprint.receiver, first.delivery, claimed.lease);
+  const claimed = y.relay.claim(y.peer('receiver'), first.delivery, { claim: id() });
+  y.relay.download(y.peer('receiver'), first.delivery, claimed.lease);
   const overview = '/v1/routes/' + ROUTE + '/backlog';
   const report = (await http.call('sender', 'GET', overview)).value;
   assert.equal(report.countsByRevision[0].collecting, 1);

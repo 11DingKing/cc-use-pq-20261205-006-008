@@ -31,15 +31,16 @@ test('persistent collector safely repeats a receipt after a fail-after-commit re
   }));
   const config = setupCollect(y, http, d.delivery);
   await assert.rejects(collect(config), { code: 'relay_failure' });
-  assert.equal(y.relay.inspect(y.fingerprint.sender, d.delivery).status, 'acknowledged');
+  assert.equal(y.relay.inspect(y.peer('sender'), d.delivery).status, 'acknowledged');
   assert.deepEqual(readFileSync(config.out), OUTBOX);
   assert.equal(y.errors.length, 1);
   assert.match(y.errors[0].message, /after durable receipt/);
 
   const revived = await collect(config);
   assert.equal(revived.receipt.result, 'accepted');
-  assert.deepEqual(await collect(config), revived);
-  const history = y.relay.history(y.fingerprint.sender, d.delivery, { after: 0, limit: 20 }).items;
+  assert.equal(revived.verifiedBy, y.roots.a);
+  assert.deepEqual((await collect(config)).receipt, revived.receipt);
+  const history = y.relay.history(y.peer('sender'), d.delivery, { after: 0, limit: 20 }).items;
   assert.deepEqual(history.map((e) => e.action), [
     'deposited', 'claimed', 'download-authorized', 'receipt-recorded',
   ]);
@@ -62,7 +63,7 @@ test('a file already verified survives an expired unacknowledged lease and can b
   }));
   const config = setupCollect(y, http, d.delivery);
   await assert.rejects(collect(config), { code: 'relay_failure' });
-  assert.equal(y.relay.inspect(y.fingerprint.sender, d.delivery).status, 'available');
+  assert.equal(y.relay.inspect(y.peer('sender'), d.delivery).status, 'available');
   assert.deepEqual(readFileSync(config.out), OUTBOX);
   y.moveTime(NOW + 30_001);
   const receipt = await collect(config);
@@ -81,15 +82,15 @@ test('a local file conflict stops collection before creating a relay receipt or 
   await assert.rejects(collect(config), { code: 'output_conflict' });
   assert.equal(readFileSync(config.out, 'utf8'), 'previous unrelated data');
   assert.equal(y.relay.admin.reconcile(d.delivery).leaseCount, 0);
-  assert.equal(y.relay.inspect(y.fingerprint.sender, d.delivery).status, 'available');
+  assert.equal(y.relay.inspect(y.peer('sender'), d.delivery).status, 'available');
   assert.equal(existsSync(config.journal), true);
 });
 
 test('audit-write failure rolls back receipt state and allows exact retry after reopening the database', async (t) => {
   const y = workbench(t);
   const d = y.deposit(y.capsule());
-  const lease = y.relay.claim(y.fingerprint.receiver, d.delivery, { claim: id() }).lease;
-  y.relay.download(y.fingerprint.receiver, d.delivery, lease);
+  const lease = y.relay.claim(y.peer('receiver'), d.delivery, { claim: id() }).lease;
+  y.relay.download(y.peer('receiver'), d.delivery, lease);
   const args = { lease, outcome: 'accepted', envelopeDigest: d.envelopeDigest };
   const inspect = new DatabaseSync(y.database);
   try {
@@ -97,15 +98,15 @@ test('audit-write failure rolls back receipt state and allows exact retry after 
       CREATE TRIGGER stop_receipt BEFORE INSERT ON events WHEN NEW.kind='receipt-recorded'
       BEGIN SELECT RAISE(ABORT, 'local failure during receipt commit'); END;
     `);
-    assert.throws(() => y.relay.acknowledge(y.fingerprint.receiver, d.delivery, args), /receipt commit/);
+    assert.throws(() => y.relay.acknowledge(y.peer('receiver'), d.delivery, args), /receipt commit/);
     inspect.exec('DROP TRIGGER stop_receipt');
   } finally {
     inspect.close();
   }
   await y.reopen();
-  assert.equal(y.relay.inspect(y.fingerprint.sender, d.delivery).status, 'available');
+  assert.equal(y.relay.inspect(y.peer('sender'), d.delivery).status, 'available');
   assert.equal(y.relay.admin.reconcile(d.delivery).eventCount, 3);
-  const receipt = y.relay.acknowledge(y.fingerprint.receiver, d.delivery, args);
+  const receipt = y.relay.acknowledge(y.peer('receiver'), d.delivery, args);
   assert.equal(receipt.result, 'accepted');
   assert.equal(y.relay.admin.reconcile(d.delivery).eventCount, 4);
 });
@@ -115,12 +116,12 @@ test('second database connection sees independent route and receipt state after 
   const d = y.deposit(y.capsule());
   const other = createRelay({ database: y.database, clock: () => NOW });
   t.after(() => other.close());
-  const first = y.relay.claim(y.fingerprint.receiver, d.delivery, { claim: id() });
-  assert.throws(() => other.claim(y.fingerprint.receiver, d.delivery, { claim: id() }), { code: 'claim_busy' });
-  const authorized = other.download(y.fingerprint.receiver, d.delivery, first.lease);
+  const first = y.relay.claim(y.peer('receiver'), d.delivery, { claim: id() });
+  assert.throws(() => other.claim(y.peer('receiver'), d.delivery, { claim: id() }), { code: 'claim_busy' });
+  const authorized = other.download(y.peer('receiver'), d.delivery, first.lease);
   assert.equal(authorized.envelopeDigest, d.envelopeDigest);
-  y.relay.withdraw(y.fingerprint.sender, d.delivery, { reason: 'sender-request' });
-  assert.throws(() => other.download(y.fingerprint.receiver, d.delivery, first.lease),
+  y.relay.withdraw(y.peer('sender'), d.delivery, { reason: 'sender-request' });
+  assert.throws(() => other.download(y.peer('receiver'), d.delivery, first.lease),
     { code: 'delivery_unavailable' });
   assert.equal(other.admin.reconcile(d.delivery).consistent, true);
 });

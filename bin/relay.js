@@ -1,6 +1,7 @@
 import { createPrivateKey, randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
+import { anchors } from '../lib/channel/anchors.js';
 import { connectSettings, exchange } from '../lib/channel/client.js';
 import { close, listen, newServer } from '../lib/channel/server.js';
 import { certificateFingerprint } from '../lib/control/trust.js';
@@ -47,6 +48,12 @@ async function serve(args) {
   try {
     server = newServer(relay, tls);
     output({ address: await listen(server, port) });
+    const scheduled = new Map(relay.admin.trustSchedule().roots.map((root) => [root.root, root.phase]));
+    output({
+      trust: anchors(tls.ca).map((root) => ({
+        root: root.fingerprint, phase: scheduled.get(root.fingerprint) ?? 'unregistered',
+      })),
+    });
   } catch (error) {
     relay.close();
     throw error;
@@ -66,9 +73,9 @@ async function serve(args) {
 
 function admin(args) {
   const [operation, ...flags] = args;
-  const supported = ['enrol', 'disable', 'create', 'revise', 'history', 'reconcile'];
+  const supported = ['enrol', 'disable', 'create', 'revise', 'history', 'reconcile', 'trust'];
   if (!supported.includes(operation)) {
-    throw new Error('Use admin enrol, disable, create, revise, history or reconcile');
+    throw new Error('Use admin enrol, disable, create, revise, history, reconcile or trust');
   }
   if (operation === 'reconcile') {
     const { database, delivery } = options(flags, { database: string, delivery: string }, ['database', 'delivery']);
@@ -79,6 +86,16 @@ function admin(args) {
       if (!result.consistent) {
         process.exitCode = 1;
       }
+    } finally {
+      relay.close();
+    }
+    return;
+  }
+  if (operation === 'trust') {
+    const { database, input } = options(flags, { database: string, input: string }, ['database']);
+    const relay = createRelay({ database });
+    try {
+      output(input ? relay.admin.trust(jsonFile(input)) : relay.admin.trustSchedule());
     } finally {
       relay.close();
     }

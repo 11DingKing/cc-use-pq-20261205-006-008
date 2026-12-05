@@ -34,27 +34,46 @@ function issue(root, name, issuer, server = false) {
     '-nodes', '-sha256', '-subj', `/CN=${name}`, '-keyout', key, '-out', request);
   openssl(root, 'x509', '-req', '-in', request, '-CA', issuer.cert, '-CAkey', issuer.key,
     '-CAcreateserial', '-extfile', extensions, '-sha256', '-days', '2', '-out', cert);
-  return { key, cert };
+  return { key, cert, ca: issuer.cert };
 }
 
-export function localCertificates(root, { extended = false } = {}) {
-  const ca = authority(root, 'synthetic-root');
+export function localCertificates(root, { extended = false, transition = false } = {}) {
+  const primary = authority(root, 'synthetic-root');
+  const cas = [primary];
   const certs = {
-    server: issue(root, 'relay', ca, true),
-    sender: issue(root, 'lab', ca),
-    receiver: issue(root, 'board', ca),
+    server: issue(root, 'relay', primary, true),
+    sender: issue(root, 'lab', primary),
+    receiver: issue(root, 'board', primary),
   };
   if (extended) {
-    certs.backup = issue(root, 'board-backup', ca);
-    certs.other = issue(root, 'other-board', ca);
-    certs.unregistered = issue(root, 'unenrolled', ca);
+    certs.backup = issue(root, 'board-backup', primary);
+    certs.other = issue(root, 'other-board', primary);
+    certs.unregistered = issue(root, 'unenrolled', primary);
     certs.foreign = issue(root, 'different-root-client', authority(root, 'different-root'));
   }
+  if (transition) {
+    // A second root and the client class that will take over: same operator
+    // names, different issuing root.
+    const successor = authority(root, 'synthetic-root-2');
+    cas.push(successor);
+    certs.sender2 = issue(root, 'lab-successor', successor);
+    certs.receiver2 = issue(root, 'board-successor', successor);
+    certs.server2 = issue(root, 'relay-successor', successor, true);
+  }
+  const bundle = join(root, 'bundle.pem');
+  writeFileSync(bundle, cas.map((ca) => readFileSync(join(root, ca.cert))).join(''));
   const material = Object.fromEntries(Object.entries(certs).map(([name, files]) => {
-    const paths = { cert: join(root, files.cert), key: join(root, files.key), ca: join(root, ca.cert) };
+    const paths = { cert: join(root, files.cert), key: join(root, files.key), ca: join(root, files.ca) };
     return [name, {
       paths, cert: readFileSync(paths.cert), key: readFileSync(paths.key), ca: readFileSync(paths.ca),
     }];
   }));
+  if (material.foreign) {
+    // The foreign client still verifies the service against the primary root;
+    // only its own certificate chains elsewhere.
+    material.foreign.paths.ca = join(root, primary.cert);
+    material.foreign.ca = readFileSync(material.foreign.paths.ca);
+  }
+  material.bundle = { paths: { ca: bundle }, ca: readFileSync(bundle) };
   return material;
 }
